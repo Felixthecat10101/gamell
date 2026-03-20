@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Grok's 3D Horror: HAUNTED MAZE</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: black; font-family: 'Creepster', Arial, sans-serif; }
+        canvas { display: block; }
+        
+        #startOverlay, #gameOverOverlay, #winOverlay {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #ff0000;
+            text-align: center;
+            z-index: 100;
+            transition: opacity 1s;
+        }
+        #startOverlay h1 { font-size: 4rem; text-shadow: 0 0 20px #ff0000; }
+        #startOverlay p { font-size: 1.5rem; margin: 20px; }
+        
+        #scareOverlay {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background: rgba(255, 0, 0, 0.4);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 200;
+            pointer-events: none;
+            animation: scareFlash 0.6s;
+        }
+        @keyframes scareFlash {
+            0% { opacity: 1; transform: scale(1.1); }
+            100% { opacity: 0; transform: scale(1); }
+        }
+        #scareOverlay h1 {
+            font-size: 8rem;
+            color: #ff0000;
+            text-shadow: 0 0 40px #ffffff;
+            animation: scareText 0.4s infinite alternate;
+        }
+        @keyframes scareText { 0% { transform: scale(1); } 100% { transform: scale(1.15); } }
+        
+        #hintText {
+            position: absolute;
+            bottom: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.8);
+            color: #00ff00;
+            padding: 15px 30px;
+            font-size: 2rem;
+            border: 3px solid #00ff00;
+            display: none;
+            z-index: 150;
+            text-shadow: 0 0 10px #00ff00;
+        }
+        
+        button {
+            margin-top: 30px;
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            background: #ff0000;
+            color: white;
+            border: none;
+            cursor: pointer;
+            box-shadow: 0 0 20px #ff0000;
+        }
+        button:hover { background: #ffffff; color: #ff0000; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+</head>
+<body>
+    <div id="startOverlay">
+        <h1>HAUNTED MAZE</h1>
+        <p>Built by Grok • 3D horror that’s actually scary AND fun</p>
+        <p>WASD — Move<br>MOUSE — Look around<br>E — Use Hint Machine<br>Click to start • ESC to release mouse</p>
+        <button onclick="startGame()">ENTER THE HORROR</button>
+    </div>
+
+    <div id="scareOverlay">
+        <h1>BOO!!!</h1>
+    </div>
+
+    <div id="hintText"></div>
+
+    <div id="gameOverOverlay" style="display: none;">
+        <h1>GAME OVER</h1>
+        <p>The ghosts got you...</p>
+        <button onclick="location.reload()">TRY AGAIN (if you dare)</button>
+    </div>
+
+    <div id="winOverlay" style="display: none;">
+        <h1>YOU ESCAPED!</h1>
+        <p>You survived the nightmare.</p>
+        <button onclick="location.reload()">PLAY AGAIN</button>
+    </div>
+
+    <script>
+        // ============== THREE.JS SETUP ==============
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.Fog(0x000011, 8, 45);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 1.6, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // ============== LIGHTING (super creepy) ==============
+        const ambient = new THREE.AmbientLight(0x111111, 0.3);
+        scene.add(ambient);
+
+        const flashlight = new THREE.PointLight(0xffaa44, 1.8, 35);
+        flashlight.position.set(0, 1.6, 0);
+        scene.add(flashlight);
+
+        // ============== FLOOR ==============
+        const floorGeo = new THREE.PlaneGeometry(60, 60);
+        const floorMat = new THREE.MeshPhongMaterial({ color: 0x111111, shininess: 0 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        // ============== WALLS + COLLISION DATA ==============
+        const walls = [];
+        const collisionWalls = [];
+
+        function addWall(x, z, w, d, h, color) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshPhongMaterial({ color: color, shininess: 5 });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(x, h / 2, z);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+            walls.push(mesh);
+
+            // collision bounds (slightly smaller for player radius)
+            collisionWalls.push({
+                minX: x - w / 2 + 0.4,
+                maxX: x + w / 2 - 0.4,
+                minZ: z - d / 2 + 0.4,
+                maxZ: z + d / 2 - 0.4
+            });
+        }
+
+        // Outer walls (big creepy mansion)
+        addWall(0, -25, 52, 2, 8, 0x444444);   // front
+        addWall(0, 25, 52, 2, 8, 0x444444);    // back
+        addWall(-25, 0, 2, 52, 8, 0x444444);   // left
+        addWall(25, 0, 2, 52, 8, 0x444444);    // right
+
+        // Inner maze walls (fun to explore)
+        addWall(0, -10, 20, 2, 8, 0x555555);
+        addWall(-12, 5, 2, 30, 8, 0x555555);
+        addWall(12, -5, 2, 25, 8, 0x555555);
+        addWall(-5, 15, 15, 2, 8, 0x555555);
+        addWall(10, 12, 20, 2, 8, 0x555555);
+        addWall(-15, -15, 2, 15, 8, 0x555555);
+        addWall(15, 18, 2, 12, 8, 0x555555);
+
+        // ============== FURNITURE (creepy props) ==============
+        function addProp(x, z, w, d, h, color) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshPhongMaterial({ color: color });
+            const prop = new THREE.Mesh(geo, mat);
+            prop.position.set(x, h / 2, z);
+            scene.add(prop);
+        }
+        addProp(-8, -18, 3, 1, 2, 0x663300); // table
+        addProp(18, -18, 2, 2, 3, 0x663300); // cabinet
+        addProp(-18, 18, 1.5, 1.5, 2, 0x663300);
+
+        // ============== EXIT (glowing door area) ==============
+        const exitX = 22;
+        const exitZ = 22;
+
+        // ============== GHOSTS (scary red floaters) ==============
+        const ghosts = [];
+        function createGhost(x, z) {
+            const geo = new THREE.SphereGeometry(0.8, 32, 32);
+            const mat = new THREE.MeshPhongMaterial({
+                color: 0xff0000,
+                emissive: 0xff2222,
+                emissiveIntensity: 0.8,
+                shininess: 10
+            });
+            const ghost = new THREE.Mesh(geo, mat);
+            ghost.position.set(x, 1.5, z);
+            scene.add(ghost);
+            ghosts.push({
+                mesh: ghost,
+                baseY: 1.5,
+                speed: 0.045 + Math.random() * 0.02
+            });
+        }
+        createGhost(-10, -5);
+        createGhost(8, 10);
+        createGhost(-5, 18);
+
+        // ============== HINT MACHINE (cool glowing box) ==============
+        const hintGeo = new THREE.BoxGeometry(1.5, 2, 1.5);
+        const hintMat = new THREE.MeshPhongMaterial({
+            color: 0x00ff88,
+            emissive: 0x00ff88,
+            emissiveIntensity: 0.6
+        });
+        const hintMachine = new THREE.Mesh(hintGeo, hintMat);
+        hintMachine.position.set(15, 1, -8);
+        scene.add(hintMachine);
+
+        const hints = [
+            "The exit is in the northeast corner...",
+            "Ghosts hate bright light — run toward the glow!",
+            "The red orbs are faster than they look...",
+            "You’re close... but they’re closer."
+        ];
+        let currentHint = 0;
+
+        // ============== INPUT ==============
+        const keys = {};
+        let canInteract = true;
+
+        document.addEventListener('keydown', (e) => {
+            keys[e.key.toLowerCase()] = true;
+            if (e.key.toLowerCase() === 'e' && canInteract) {
+                checkHintMachine();
+            }
+        });
+        document.addEventListener('keyup', (e) => {
+            keys[e.key.toLowerCase()] = false;
+        });
+
+        // Mouse look
+        let yaw = 0;
+        let pitch = 0;
+        const sensitivity = 0.002;
+
+        function onMouseMove(e) {
+            if (document.pointerLockElement === renderer.domElement) {
+                yaw -= e.movementX * sensitivity;
+                pitch -= e.movementY * sensitivity;
+                pitch = Math.max(-1.5, Math.min(1.5, pitch));
+                camera.rotation.set(pitch, yaw, 0);
+            }
+        }
+        document.addEventListener('mousemove', onMouseMove);
+
+        // Pointer lock
+        renderer.domElement.addEventListener('click', () => {
+            renderer.domElement.requestPointerLock();
+        });
+
+        // ============== COLLISION ==============
+        function isColliding(px, pz) {
+            for (let wall of collisionWalls) {
+                if (px > wall.minX && px < wall.maxX && pz > wall.minZ && pz < wall.maxZ) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ============== HINT MACHINE ==============
+        function checkHintMachine() {
+            const dx = camera.position.x - hintMachine.position.x;
+            const dz = camera.position.z - hintMachine.position.z;
+            const dist = Math.sqrt(dx * dx + dz * dz);
+            if (dist < 6) {
+                showHint();
+            }
+        }
+
+        function showHint() {
+            const hintDiv = document.getElementById('hintText');
+            hintDiv.innerHTML = hints[currentHint];
+            hintDiv.style.display = 'block';
+            currentHint = (currentHint + 1) % hints.length;
+            canInteract = false;
+            setTimeout(() => {
+                hintDiv.style.display = 'none';
+                canInteract = true;
+            }, 4000);
+        }
+
+        // ============== JUMP SCARE ==============
+        function triggerJumpScare(fatal = false) {
+            const scare = document.getElementById('scareOverlay');
+            scare.style.display = 'flex';
+
+            // Creepy sound (Web Audio API)
+            try {
+                const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const oscillator = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                oscillator.type = 'sawtooth';
+                oscillator.frequency.setValueAtTime(120, audioCtx.currentTime);
+                gain.gain.value = 0.6;
+                oscillator.connect(gain);
+                gain.connect(audioCtx.destination);
+                oscillator.start();
+                setTimeout(() => {
+                    gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.6);
+                    oscillator.stop(audioCtx.currentTime + 0.7);
+                }, 80);
+            } catch (e) {}
+
+            setTimeout(() => {
+                scare.style.display = 'none';
+                if (fatal) {
+                    document.getElementById('gameOverOverlay').style.display = 'flex';
+                    gameRunning = false;
+                }
+            }, 650);
+        }
+
+        // ============== RANDOM SCARES ==============
+        let lastRandomScare = Date.now();
+
+        // ============== GAME STATE ==============
+        let gameRunning = true;
+
+        function checkWin() {
+            const dx = camera.position.x - exitX;
+            const dz = camera.position.z - exitZ;
+            if (Math.sqrt(dx * dx + dz * dz) < 3) {
+                document.getElementById('winOverlay').style.display = 'flex';
+                gameRunning = false;
+            }
+        }
+
+        function checkGhosts() {
+            for (let ghost of ghosts) {
+                const dx = camera.position.x - ghost.mesh.position.x;
+                const dz = camera.position.z - ghost.mesh.position.z;
+                const dist = Math.sqrt(dx * dx + dz * dz);
+
+                if (dist < 1.4) {
+                    triggerJumpScare(true);
+                    return;
+                }
+            }
+        }
+
+        // ============== MOVEMENT ==============
+        function handleMovement() {
+            if (!gameRunning) return;
+
+            const speed = 0.18;
+            let newX = camera.position.x;
+            let newZ = camera.position.z;
+
+            if (keys['w']) {
+                newX -= Math.sin(camera.rotation.y) * speed;
+                newZ -= Math.cos(camera.rotation.y) * speed;
+            }
+            if (keys['s']) {
+                newX += Math.sin(camera.rotation.y) * speed;
+                newZ += Math.cos(camera.rotation.y) * speed;
+            }
+            if (keys['a']) {
+                newX -= Math.cos(camera.rotation.y) * speed;
+                newZ += Math.sin(camera.rotation.y) * speed;
+            }
+            if (keys['d']) {
+                newX += Math.cos(camera.rotation.y) * speed;
+                newZ -= Math.sin(camera.rotation.y) * speed;
+            }
+
+            // Collision check
+            if (!isColliding(newX, newZ)) {
+                camera.position.x = newX;
+                camera.position.z = newZ;
+            }
+
+            // Flashlight follows
+            flashlight.position.copy(camera.position);
+            flashlight.position.y = camera.position.y - 0.2;
+        }
+
+        // ============== GHOST AI ==============
+        function updateGhosts() {
+            for (let ghost of ghosts) {
+                const dx = camera.position.x - ghost.mesh.position.x;
+                const dz = camera.position.z - ghost.mesh.position.z;
+                const dist = Math.hypot(dx, dz);
+
+                if (dist > 1) {
+                    const newX = ghost.mesh.position.x + (dx / dist) * ghost.speed;
+                    const newZ = ghost.mesh.position.z + (dz / dist) * ghost.speed;
+
+                    // Ghost collision
+                    let canMove = true;
+                    for (let wall of collisionWalls) {
+                        if (newX > wall.minX && newX < wall.maxX && newZ > wall.minZ && newZ < wall.maxZ) {
+                            canMove = false;
+                            break;
+                        }
+                    }
+                    if (canMove) {
+                        ghost.mesh.position.x = newX;
+                        ghost.mesh.position.z = newZ;
+                    }
+                }
+
+                // Floating bob + glow pulse
+                ghost.mesh.position.y = ghost.baseY + Math.sin(Date.now() / 180) * 0.3;
+            }
+        }
+
+        // ============== ANIMATION LOOP ==============
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (!gameRunning) {
+                renderer.render(scene, camera);
+                return;
+            }
+
+            handleMovement();
+            updateGhosts();
+            checkGhosts();
+            checkWin();
+
+            // Random jump scare (rare but terrifying)
+            if (Date.now() - lastRandomScare > 8000 && Math.random() < 0.003) {
+                triggerJumpScare(false);
+                lastRandomScare = Date.now();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // ============== START GAME ==============
+        window.startGame = function() {
+            document.getElementById('startOverlay').style.opacity = '0';
+            setTimeout(() => {
+                document.getElementById('startOverlay').style.display = 'none';
+            }, 1000);
+
+            // Lock pointer automatically after click
+            renderer.domElement.requestPointerLock();
+            animate();
+        };
+
+        // Resize handler
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ============== READY ==============
+        console.log("%c✅ Grok's Haunted Maze loaded! Click to play.", "color: lime; font-size: 18px");
+    </script>
+</body>
+</html>
